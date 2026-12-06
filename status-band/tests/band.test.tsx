@@ -34,6 +34,8 @@ const engine = (
   on('tool.call', () => ({ result: {} }) as never)
   on('ui.toast', (_$, e) => {
     toasts.push(e.text)
+
+    return { value: undefined }
   })
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -77,8 +79,9 @@ const measure = (
   changed: ['context', 'rateLimits', 'cost', 'promptCache'] as ('context' | 'rateLimits' | 'cost' | 'promptCache')[],
 })
 
-// 今から 1 時間で切れるキャッシュ
-const WARM: Cache = { isWarm: true, expiresAt: NOW + 60 * MIN, ttl: '1h' }
+// TTL 1 時間のキャッシュで、今から ms 後に切れるもの。時計を進める量を減らしてテストを速くする
+const warm = (ms: number): Cache => ({ isWarm: true, expiresAt: NOW + ms, ttl: '1h' })
+const WARM = warm(60 * MIN)
 
 const COMPLETE = {
   answer: '',
@@ -214,9 +217,9 @@ test('2 行目にキャッシュの残り時間を出す', async ($, on) => {
 test('キャッシュの残り時間は 1 秒ごとに減る', async ($, on) => {
   const { clock } = engine(on)
   await $.session.start(START)
-  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  await $.session.measure(measure(42, [], { promptCache: warm(47 * MIN + 10_000) }))
   const ui = await $.ui.mount(BAND)
-  await clock.advance(12 * MIN + 55_000)
+  await clock.advance(5_000)
 
   expect(await ui.find({ type: 'Text', text: exact('cache 47:05 left') })).toBeDefined()
 })
@@ -224,22 +227,23 @@ test('キャッシュの残り時間は 1 秒ごとに減る', async ($, on) => 
 test('残りが TTL の 1/4 以下で黄、1/12 以下で赤にする', async ($, on) => {
   const { clock } = engine(on)
   await $.session.start(START)
-  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  await $.session.measure(measure(42, [], { promptCache: warm(16 * MIN) }))
   const ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Text', text: /^cache / }))?.props.color).toBe('success')
 
-  await clock.advance(45 * MIN)
+  await clock.advance(1 * MIN)
   expect((await ui.find({ type: 'Text', text: /^cache / }))?.props.color).toBe('warning')
 
-  await clock.advance(10 * MIN)
+  await $.session.measure(measure(42, [], { promptCache: warm(5 * MIN) }))
   expect((await ui.find({ type: 'Text', text: /^cache / }))?.props.color).toBe('error')
 })
 
 test('期限を過ぎると cache cold と表示する', async ($, on) => {
   const { clock } = engine(on)
   await $.session.start(START)
-  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  await $.session.measure(measure(42, [], { promptCache: warm(1 * MIN) }))
   const ui = await $.ui.mount(BAND)
-  await clock.advance(61 * MIN)
+  await clock.advance(1 * MIN)
 
   const cold = await ui.find({ type: 'Text', text: exact('cache cold') })
   expect(cold).toBeDefined()
@@ -259,41 +263,51 @@ test('期限が延びると残り時間を取り直す', async ($, on) => {
   await $.session.start(START)
   await $.session.measure(measure(42, [], { promptCache: WARM }))
   const ui = await $.ui.mount(BAND)
-  await clock.advance(10 * MIN)
-  await $.session.measure(measure(42, [], { promptCache: { ...WARM, expiresAt: NOW + 70 * MIN } }))
+  await clock.advance(10_000)
+  await $.session.measure(measure(42, [], { promptCache: warm(60 * MIN + 10_000) }))
 
   expect(await ui.find({ type: 'Text', text: exact('cache 60:00 left') })).toBeDefined()
 })
 
-test('期限の 5 分前と期限切れで 1 回ずつトーストを出す', async ($, on) => {
+test('期限の 5 分前に 1 回だけトーストを出す', async ($, on) => {
   const { clock, toasts } = engine(on)
   await $.session.start(START)
-  await $.session.measure(measure(42, [], { promptCache: WARM }))
-  await $.ui.mount(BAND)
+  await $.session.measure(measure(42, [], { promptCache: warm(5 * MIN + 5_000) }))
 
-  await clock.advance(54 * MIN)
+  await clock.advance(4_000)
   expect(toasts).toHaveLength(0)
 
-  await clock.advance(1 * MIN)
+  await clock.advance(1_000)
   expect(toasts).toHaveLength(1)
   expect(toasts[0]).toMatch(/5/)
 
-  await clock.advance(2 * MIN)
+  await clock.advance(10_000)
+  expect(toasts).toHaveLength(1)
+})
+
+test('期限が切れたら 1 回だけトーストを出す', async ($, on) => {
+  const { clock, toasts } = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measure(42, [], { promptCache: warm(5_000) }))
+
+  // 5 分前のトーストは最初の描き直しで出る
+  await clock.advance(1_000)
   expect(toasts).toHaveLength(1)
 
-  await clock.advance(4 * MIN)
+  await clock.advance(4_000)
   expect(toasts).toHaveLength(2)
+  expect(toasts[1]).not.toBe(toasts[0])
 
-  await clock.advance(10 * MIN)
+  await clock.advance(10_000)
   expect(toasts).toHaveLength(2)
 })
 
 test('ターンの実行中はトーストを出さない', async ($, on) => {
   const { clock, toasts } = engine(on)
   await $.session.start(START)
-  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  await $.session.measure(measure(42, [], { promptCache: warm(5_000) }))
   await $.turn.start({ text: 'x', turnId: 't1' })
-  await clock.advance(61 * MIN)
+  await clock.advance(10_000)
 
   expect(toasts).toHaveLength(0)
 })
