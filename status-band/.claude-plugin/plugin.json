@@ -1,7 +1,7 @@
 {
   "name": "status-band",
-  "version": "0.1.0",
-  "description": "プロンプト上の帯に、モデル名とコンテキスト・セッション・週間の使用率をバーで表示する",
+  "version": "0.2.0",
+  "description": "プロンプト上の帯に、モデル名とセッション・週間の使用率、コンテキストの使用率とプロンプトキャッシュの残り時間を 2 行で表示する",
   "author": { "name": "shou6" },
   "types": "./types/index.d.ts"
 }
