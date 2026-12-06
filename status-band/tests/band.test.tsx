@@ -119,8 +119,8 @@ test('ターンが終わるとモデル名を取り直す', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: exact('Fable 5.1') })).toBeDefined()
 })
 
-const ROW1 = 'Opus 5.5 │ 5h ■■□□□□□□ 23.5% 2h14m   7d ■■■■■□□□ 61% 4d'
-const ROW2 = 'cache 60:00 left · ctx 84k/200k 42% ■■■□□□□□'
+const ROW1 = 'Opus 5.5 │ 5h ▰▰▱▱▱▱▱▱ 23.5% 2h14m   7d ▰▰▰▰▰▱▱▱ 61% 4d'
+const ROW2 = 'cache 60:00 left · ctx 84k/200k 42% ▰▰▰▱▱▱▱▱'
 const ONE_LINE = `${ROW1} │ ${ROW2}`
 
 const at = (bodyColumns: number) => ({ ...BAND, props: { ...BAND.props, bodyColumns } })
@@ -150,10 +150,10 @@ test('ctx をトークン数、%、8 マスのバーの順で表示する', asyn
   await $.session.measure(measure(42, []))
   const ui = await $.ui.mount(BAND)
 
-  expect((await ui.find({ key: 'row1' }))?.text).toBe('ctx 84k/200k 42% ■■■□□□□□')
-  expect((await ui.find({ type: 'Text', text: exact('■■■') }))?.props.color).toBe('success')
-  expect((await ui.find({ type: 'Text', text: exact('□□□□□') }))?.props.dimColor).toBe(true)
-  expect(await ui.find({ type: 'Text', text: /[▰▱█░]/ })).toBeUndefined()
+  expect((await ui.find({ key: 'row1' }))?.text).toBe('ctx 84k/200k 42% ▰▰▰▱▱▱▱▱')
+  expect((await ui.find({ type: 'Text', text: exact('▰▰▰') }))?.props.color).toBe('success')
+  expect((await ui.find({ type: 'Text', text: exact('▱▱▱▱▱') }))?.props.dimColor).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /[■□█░]/ })).toBeUndefined()
 })
 
 test('100 万トークンの窓は 1M と表示する', async ($, on) => {
@@ -161,7 +161,7 @@ test('100 万トークンの窓は 1M と表示する', async ($, on) => {
   await $.session.measure(measure(5, [], { window: 1_000_000 }))
   const ui = await $.ui.mount(BAND)
 
-  expect((await ui.find({ key: 'row1' }))?.text).toBe('ctx 50k/1M 5% □□□□□□□□')
+  expect((await ui.find({ key: 'row1' }))?.text).toBe('ctx 50k/1M 5% ▱▱▱▱▱▱▱▱')
 })
 
 test('5h と 7d を 8 マスのバーと % とリセットまでの時間で表示する', async ($, on) => {
@@ -170,13 +170,13 @@ test('5h と 7d を 8 マスのバーと % とリセットまでの時間で表�
   const ui = await $.ui.mount(BAND)
 
   expect(await ui.find({ type: 'Text', text: exact('5h ') })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: exact('■■') }))?.props.color).toBe('success')
-  expect(await ui.find({ type: 'Text', text: exact('□□□□□□') })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: exact('▰▰') }))?.props.color).toBe('success')
+  expect(await ui.find({ type: 'Text', text: exact('▱▱▱▱▱▱') })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: exact(' 23.5% 2h14m') })).toBeDefined()
 
   expect(await ui.find({ type: 'Text', text: exact('7d ') })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: exact('■■■■■') }))?.props.color).toBe('warning')
-  expect(await ui.find({ type: 'Text', text: exact('□□□') })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: exact('▰▰▰▰▰') }))?.props.color).toBe('warning')
+  expect(await ui.find({ type: 'Text', text: exact('▱▱▱') })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: exact(' 61% 4d') })).toBeDefined()
 })
 
@@ -204,10 +204,10 @@ test('使用率 60% 以上で黄、80% 以上で赤にする', async ($, on) => 
   engine(on)
   await $.session.measure(measure(65, []))
   const ui = await $.ui.mount(BAND)
-  expect((await ui.find({ type: 'Text', text: /^■+$/ }))?.props.color).toBe('warning')
+  expect((await ui.find({ type: 'Text', text: /^▰+$/ }))?.props.color).toBe('warning')
 
   await $.session.measure(measure(85, []))
-  expect((await ui.find({ type: 'Text', text: /^■+$/ }))?.props.color).toBe('error')
+  expect((await ui.find({ type: 'Text', text: /^▰+$/ }))?.props.color).toBe('error')
 })
 
 test('キャッシュの残り時間を ctx の前に出す', async ($, on) => {
@@ -218,7 +218,7 @@ test('キャッシュの残り時間を ctx の前に出す', async ($, on) => {
   const cache = await ui.find({ type: 'Text', text: exact('cache 60:00 left') })
   expect(cache).toBeDefined()
   expect(cache?.props.color).toBe('success')
-  expect((await ui.find({ key: 'row1' }))?.text).toBe('cache 60:00 left · ctx 84k/200k 42% ■■■□□□□□')
+  expect((await ui.find({ key: 'row1' }))?.text).toBe('cache 60:00 left · ctx 84k/200k 42% ▰▰▰▱▱▱▱▱')
 })
 
 test('キャッシュの残り時間は 1 秒ごとに減る', async ($, on) => {
