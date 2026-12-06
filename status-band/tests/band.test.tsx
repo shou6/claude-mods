@@ -4,6 +4,8 @@ import { expect, mock, test } from 'claude-code/testing'
 // 2026-10-07 12:00 UTC
 const NOW = Date.parse('2026-10-07T12:00:00Z')
 
+const MIN = 60_000
+
 type Engine = { model?: () => string; compactAt?: number; isAutoCompactEnabled?: boolean }
 
 // プラグインの下でエンジンの代わりに答える。帯の描画は ENGINE という Text を返す
@@ -12,6 +14,7 @@ const engine = (
   { model = () => 'claude-opus-5-5', compactAt = 160000, isAutoCompactEnabled = true }: Engine = {},
 ) => {
   const clock = mock.clock(on, { now: NOW })
+  const toasts: string[] = []
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.measure', (_$, e) => ({ changed: e.changed }))
   // $ の呼び出しの代役は { value } で答える
@@ -29,13 +32,16 @@ const engine = (
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }) as never)
   on('tool.call', () => ({ result: {} }) as never)
+  on('ui.toast', (_$, e) => {
+    toasts.push(e.text)
+  })
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
 
     return <Text>ENGINE</Text>
   })
 
-  return clock
+  return { clock, toasts }
 }
 
 const BAND = {
@@ -57,12 +63,22 @@ const LIMITS = [
   { kind: 'seven_day', percentUsed: 61, resetsAt: '2026-10-11T12:00:00Z' },
 ]
 
-const measure = (percent = 42, rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[] = LIMITS) => ({
-  context: { window: 200000, tokens: percent * 2000, percent },
+type Cache = { isWarm: boolean; expiresAt?: number; ttl: '5m' | '1h' }
+
+const measure = (
+  percent = 42,
+  rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[] = LIMITS,
+  { window = 200000, promptCache }: { window?: number; promptCache?: Cache } = {},
+) => ({
+  context: { window, tokens: (percent * window) / 100, percent },
   rateLimits,
   cost: { usd: 1.234 },
-  changed: ['context', 'rateLimits', 'cost'] as ('context' | 'rateLimits' | 'cost')[],
+  ...(promptCache && { promptCache }),
+  changed: ['context', 'rateLimits', 'cost', 'promptCache'] as ('context' | 'rateLimits' | 'cost' | 'promptCache')[],
 })
+
+// 今から 1 時間で切れるキャッシュ
+const WARM: Cache = { isWarm: true, expiresAt: NOW + 60 * MIN, ttl: '1h' }
 
 const COMPLETE = {
   answer: '',
@@ -84,6 +100,7 @@ test('1 行目にモデル名を表示する', async ($, on) => {
   const ui = await $.ui.mount(BAND)
 
   expect(await ui.find({ type: 'Text', text: exact('Opus 5.5') })).toBeDefined()
+  expect((await ui.find({ key: 'row1' }))?.text).toMatch(/Opus 5\.5/)
 })
 
 test('ターンが終わるとモデル名を取り直す', async ($, on) => {
@@ -98,31 +115,58 @@ test('ターンが終わるとモデル名を取り直す', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: exact('Fable 5.1') })).toBeDefined()
 })
 
-test('ctx を 5h・7d と同じ 8 マスのバーと % で表示する', async ($, on) => {
+test('1 行目にモデル名・5h・7d、2 行目に ctx を出す', async ($, on) => {
+  engine(on)
+  await $.session.start(START)
+  await $.session.measure(measure())
+  const ui = await $.ui.mount(BAND)
+
+  const row1 = (await ui.find({ key: 'row1' }))?.text ?? ''
+  const row2 = (await ui.find({ key: 'row2' }))?.text ?? ''
+  expect(row1).toMatch(/5h /)
+  expect(row1).toMatch(/7d /)
+  expect(row1).not.toMatch(/ctx/)
+  expect(row2).toMatch(/^ctx /)
+})
+
+test('ctx を背景色の 8 マスのバーと % とトークン数で表示する', async ($, on) => {
   engine(on)
   await $.session.measure(measure(42, []))
   const ui = await $.ui.mount(BAND)
 
-  expect(await ui.find({ type: 'Text', text: exact('ctx ') })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: exact('▰▰▰') }))?.props.color).toBe('success')
-  expect(await ui.find({ type: 'Text', text: exact('▱▱▱▱▱') })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: exact(' 42%') })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /█|░/ })).toBeUndefined()
+  const fill = await ui.find({ key: 'ctx-fill' })
+  const rest = await ui.find({ key: 'ctx-rest' })
+  expect(fill?.text).toBe('   ')
+  expect(fill?.props.backgroundColor).toBe('success')
+  expect(rest?.text).toBe('     ')
+  expect(rest?.props.backgroundColor).toBe('inactive')
+  expect(await ui.find({ type: 'Text', text: exact(' 42% 84k/200k') })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /[▰▱█░]/ })).toBeUndefined()
 })
 
-test('5h と 7d を 8 マスのバーと % とリセットまでの時間で表示する', async ($, on) => {
+test('100 万トークンの窓は 1M と表示する', async ($, on) => {
+  engine(on)
+  await $.session.measure(measure(5, [], { window: 1_000_000 }))
+  const ui = await $.ui.mount(BAND)
+
+  expect(await ui.find({ type: 'Text', text: exact(' 5% 50k/1M') })).toBeDefined()
+})
+
+test('5h と 7d を背景色のバーと % とリセットまでの時間で表示する', async ($, on) => {
   engine(on)
   await $.session.measure(measure())
   const ui = await $.ui.mount(BAND)
 
   expect(await ui.find({ type: 'Text', text: exact('5h ') })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: exact('▰▰') }))?.props.color).toBe('success')
-  expect(await ui.find({ type: 'Text', text: exact('▱▱▱▱▱▱') })).toBeDefined()
+  expect((await ui.find({ key: '5h-fill' }))?.text).toBe('  ')
+  expect((await ui.find({ key: '5h-fill' }))?.props.backgroundColor).toBe('success')
+  expect((await ui.find({ key: '5h-rest' }))?.text).toBe('      ')
   expect(await ui.find({ type: 'Text', text: exact(' 23.5% 2h14m') })).toBeDefined()
 
   expect(await ui.find({ type: 'Text', text: exact('7d ') })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: exact('▰▰▰▰▰') }))?.props.color).toBe('warning')
-  expect(await ui.find({ type: 'Text', text: exact('▱▱▱') })).toBeDefined()
+  expect((await ui.find({ key: '7d-fill' }))?.text).toBe('     ')
+  expect((await ui.find({ key: '7d-fill' }))?.props.backgroundColor).toBe('warning')
+  expect((await ui.find({ key: '7d-rest' }))?.text).toBe('   ')
   expect(await ui.find({ type: 'Text', text: exact(' 61% 4d') })).toBeDefined()
 })
 
@@ -137,11 +181,11 @@ test('1 時間を切ると分だけで表示する', async ($, on) => {
 })
 
 test('時間がたつとリセットまでの時間を描き直す', async ($, on) => {
-  const clock = engine(on)
+  const { clock } = engine(on)
   await $.session.start(START)
   await $.session.measure(measure())
   const ui = await $.ui.mount(BAND)
-  await clock.advance(60_000)
+  await clock.advance(MIN)
 
   expect(await ui.find({ type: 'Text', text: exact(' 23.5% 2h13m') })).toBeDefined()
 })
@@ -150,10 +194,108 @@ test('使用率 60% 以上で黄、80% 以上で赤にする', async ($, on) => 
   engine(on)
   await $.session.measure(measure(65, []))
   const ui = await $.ui.mount(BAND)
-  expect((await ui.find({ type: 'Text', text: /^▰+$/ }))?.props.color).toBe('warning')
+  expect((await ui.find({ key: 'ctx-fill' }))?.props.backgroundColor).toBe('warning')
 
   await $.session.measure(measure(85, []))
-  expect((await ui.find({ type: 'Text', text: /^▰+$/ }))?.props.color).toBe('error')
+  expect((await ui.find({ key: 'ctx-fill' }))?.props.backgroundColor).toBe('error')
+})
+
+test('2 行目にキャッシュの残り時間を出す', async ($, on) => {
+  engine(on)
+  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  const ui = await $.ui.mount(BAND)
+
+  const cache = await ui.find({ type: 'Text', text: exact('cache 60:00 left') })
+  expect(cache).toBeDefined()
+  expect(cache?.props.color).toBe('success')
+  expect((await ui.find({ key: 'row2' }))?.text).toMatch(/cache 60:00 left/)
+})
+
+test('キャッシュの残り時間は 1 秒ごとに減る', async ($, on) => {
+  const { clock } = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  const ui = await $.ui.mount(BAND)
+  await clock.advance(12 * MIN + 55_000)
+
+  expect(await ui.find({ type: 'Text', text: exact('cache 47:05 left') })).toBeDefined()
+})
+
+test('残りが TTL の 1/4 以下で黄、1/12 以下で赤にする', async ($, on) => {
+  const { clock } = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  const ui = await $.ui.mount(BAND)
+
+  await clock.advance(45 * MIN)
+  expect((await ui.find({ type: 'Text', text: /^cache / }))?.props.color).toBe('warning')
+
+  await clock.advance(10 * MIN)
+  expect((await ui.find({ type: 'Text', text: /^cache / }))?.props.color).toBe('error')
+})
+
+test('期限を過ぎると cache cold と表示する', async ($, on) => {
+  const { clock } = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  const ui = await $.ui.mount(BAND)
+  await clock.advance(61 * MIN)
+
+  const cold = await ui.find({ type: 'Text', text: exact('cache cold') })
+  expect(cold).toBeDefined()
+  expect(cold?.props.dimColor).toBe(true)
+})
+
+test('キャッシュの情報が無ければ cache を出さない', async ($, on) => {
+  engine(on)
+  await $.session.measure(measure())
+  const ui = await $.ui.mount(BAND)
+
+  expect(await ui.find({ type: 'Text', text: /^cache/ })).toBeUndefined()
+})
+
+test('期限が延びると残り時間を取り直す', async ($, on) => {
+  const { clock } = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  const ui = await $.ui.mount(BAND)
+  await clock.advance(10 * MIN)
+  await $.session.measure(measure(42, [], { promptCache: { ...WARM, expiresAt: NOW + 70 * MIN } }))
+
+  expect(await ui.find({ type: 'Text', text: exact('cache 60:00 left') })).toBeDefined()
+})
+
+test('期限の 5 分前と期限切れで 1 回ずつトーストを出す', async ($, on) => {
+  const { clock, toasts } = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  await $.ui.mount(BAND)
+
+  await clock.advance(54 * MIN)
+  expect(toasts).toHaveLength(0)
+
+  await clock.advance(1 * MIN)
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toMatch(/5/)
+
+  await clock.advance(2 * MIN)
+  expect(toasts).toHaveLength(1)
+
+  await clock.advance(4 * MIN)
+  expect(toasts).toHaveLength(2)
+
+  await clock.advance(10 * MIN)
+  expect(toasts).toHaveLength(2)
+})
+
+test('ターンの実行中はトーストを出さない', async ($, on) => {
+  const { clock, toasts } = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measure(42, [], { promptCache: WARM }))
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await clock.advance(61 * MIN)
+
+  expect(toasts).toHaveLength(0)
 })
 
 test('自動 compact までの残りは表示しない', async ($, on) => {
