@@ -153,55 +153,65 @@ export const register: Register = on => {
     const clock = await $.clock.now()
     const { Box, Text } = $.ui.resolve(e)
 
-    // ラベル、バー、数値をひとまとまりにする。バーは文字を使わず、空白に背景色を塗る
-    const gauge = (label: string, percent: number | null, tail: string) => {
+    // 1 行を Text の並びで持つ。幅は文字数で数える
+    type Piece = { text: string; color?: string; dimColor?: boolean; bold?: boolean }
+    const width = (line: Piece[]) => line.reduce((n, piece) => n + piece.text.length, 0)
+
+    const bar = (percent: number | null): Piece[] => {
       const filled = percent === null ? 0 : filledCells(percent)
+      const pieces: Piece[] = []
+      if (percent !== null && filled > 0) pieces.push({ text: '■'.repeat(filled), color: level(percent) })
+      if (filled < CELLS) pieces.push({ text: '□'.repeat(CELLS - filled), dimColor: true })
 
-      return (
-        <Box>
-          <Text dimColor>{`${label} `}</Text>
-          {percent !== null && filled > 0 && (
-            <Box key={`${label}-fill`} backgroundColor={level(percent)}>
-              <Text>{' '.repeat(filled)}</Text>
-            </Box>
-          )}
-          {filled < CELLS && (
-            <Box key={`${label}-rest`} backgroundColor="inactive">
-              <Text>{' '.repeat(CELLS - filled)}</Text>
-            </Box>
-          )}
-          <Text>{` ${percent ?? '--'}%${tail}`}</Text>
-        </Box>
+      return pieces
+    }
+
+    // 1 行目：モデル名、5h、7d
+    const top: Piece[] = []
+    if (info !== null) top.push({ text: formatModel(info.model), bold: true })
+    now.rateLimits.forEach((one, i) => {
+      if (i === 0 && info !== null) top.push({ text: ' │ ', dimColor: true })
+      if (i > 0) top.push({ text: '   ' })
+      top.push(
+        { text: `${RATE_LABELS[one.kind]!} `, dimColor: true },
+        ...bar(one.percentUsed),
+        { text: ` ${one.percentUsed}%${formatReset(one.resetsAt, clock)}` },
       )
-    }
+    })
 
+    // 2 行目：cache、ctx のトークン数、%、バー
+    const bottom: Piece[] = []
+    if (now.cache) {
+      const left = cacheLeft(now.cache, clock)
+      if (left === 0) bottom.push({ text: 'cache cold', dimColor: true })
+      else {
+        const color = isUrgent(now.cache, left) ? 'error' : isLow(now.cache, left) ? 'warning' : 'success'
+        bottom.push({ text: `cache ${formatLeft(left)} left`, color })
+      }
+      bottom.push({ text: ' · ', dimColor: true })
+    }
     const tokens = now.tokens ?? null
-    const ctxTail = tokens === null || !now.window ? '' : ` ${formatTokens(tokens)}/${formatTokens(now.window)}`
+    const amount = tokens === null || !now.window ? '' : `${formatTokens(tokens)}/${formatTokens(now.window)} `
+    bottom.push({ text: 'ctx ', dimColor: true }, { text: `${amount}${now.percent ?? '--'}% ` }, ...bar(now.percent))
 
-    const cacheText = (cache: Cache) => {
-      const left = cacheLeft(cache, clock)
-      if (left === 0) return <Text dimColor>cache cold</Text>
-
-      const color = isUrgent(cache, left) ? 'error' : isLow(cache, left) ? 'warning' : 'success'
-
-      return <Text color={color}>{`cache ${formatLeft(left)} left`}</Text>
-    }
+    // 幅に収まれば 1 行にまとめ、収まらなければ 2 行に分ける
+    const fitsOneLine = top.length === 0 || width(top) + 3 + width(bottom) <= e.props.bodyColumns
+    const lines: Piece[][] =
+      top.length === 0
+        ? [bottom]
+        : fitsOneLine
+          ? [[...top, { text: ' │ ', dimColor: true }, ...bottom]]
+          : [top, bottom]
 
     return (
       <Box flexDirection="column">
-        <Box key="row1">
-          {info !== null && <Text bold>{formatModel(info.model)}</Text>}
-          {info !== null && now.rateLimits.length > 0 && <Text dimColor> │ </Text>}
-          <Box columnGap={3}>
-            {now.rateLimits.map(one =>
-              gauge(RATE_LABELS[one.kind]!, one.percentUsed, formatReset(one.resetsAt, clock)),
-            )}
+        {lines.map((line, i) => (
+          <Box key={`row${i + 1}`}>
+            {line.map(({ text, ...style }) => (
+              <Text {...style}>{text}</Text>
+            ))}
           </Box>
-        </Box>
-        <Box key="row2" columnGap={3}>
-          {gauge('ctx', now.percent, ctxTail)}
-          {now.cache && cacheText(now.cache)}
-        </Box>
+        ))}
         {rest}
       </Box>
     )
