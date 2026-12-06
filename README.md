@@ -25,7 +25,6 @@ marketplace の追加を聞かれたら `y` を押し、スコープを選ぶ。
 ## 前提
 
 - Claude Code v2.1.287 以降
-- 表示はターミナルの `claude` と Desktop アプリの Code タブだけで出る。VS Code 拡張のチャット欄には出ない
 
 ## status-band の表示
 
