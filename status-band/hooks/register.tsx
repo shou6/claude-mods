@@ -160,8 +160,8 @@ export const register: Register = on => {
     const bar = (percent: number | null): Piece[] => {
       const filled = percent === null ? 0 : filledCells(percent)
       const pieces: Piece[] = []
-      if (percent !== null && filled > 0) pieces.push({ text: '■'.repeat(filled), color: level(percent) })
-      if (filled < CELLS) pieces.push({ text: '□'.repeat(CELLS - filled), dimColor: true })
+      if (percent !== null && filled > 0) pieces.push({ text: '▰'.repeat(filled), color: level(percent) })
+      if (filled < CELLS) pieces.push({ text: '▱'.repeat(CELLS - filled), dimColor: true })
 
       return pieces
     }
