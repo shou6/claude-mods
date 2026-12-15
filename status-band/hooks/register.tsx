@@ -9,10 +9,10 @@ const meta = atom({ plugin: 'status-band', key: 'meta' } as const, null)
 // 帯に出すレート制限。セッション（5 時間）と週間（7 日）だけ
 const RATE_LABELS: Record<string, string> = { five_hour: '5h', seven_day: '7d' }
 
-// ctx・5h・7d のバーはどれも同じ幅
-const CELLS = 8
+// ctx・5h・7d のバーはどれも同じ幅。1 マスが 20%
+const CELLS = 5
 
-// キャッシュの残り時間を秒で出すため、1 秒ごとに描き直す
+// リセットまでの時間を描き直し、キャッシュの期限を見るため 1 秒ごとに動く
 const TICK_MS = 1_000
 
 const TTL_MS = { '5m': 5 * 60_000, '1h': 60 * 60_000 } as const
@@ -21,7 +21,8 @@ const TOAST_MS = 10_000
 
 const level = (percent: number) => (percent < 60 ? 'success' : percent < 80 ? 'warning' : 'error')
 
-const filledCells = (percent: number) => Math.min(CELLS, Math.max(0, Math.round((percent / 100) * CELLS)))
+// 20% に届くごとに 1 マス塗る。19% は 0 マス、20% は 1 マス
+const filledCells = (percent: number) => Math.min(CELLS, Math.max(0, Math.floor((percent / 100) * CELLS)))
 
 // claude-opus-5-5 を Opus 5.5 にする。形が違えばそのまま返す
 const formatModel = (model: string) => {
@@ -56,15 +57,8 @@ const formatTokens = (n: number) => {
 // キャッシュの残りミリ秒。何もキャッシュされていなければ 0
 const cacheLeft = (cache: Cache, now: number) => Math.max(0, (cache.expiresAt ?? now) - now)
 
-// 赤にしてトーストを出すのは TTL の 1/12（1 時間なら 5 分）、黄は 1/4
+// トーストを出すのは TTL の 1/12（1 時間なら 5 分）
 const isUrgent = (cache: Cache, left: number) => left <= TTL_MS[cache.ttl] / 12
-const isLow = (cache: Cache, left: number) => left <= TTL_MS[cache.ttl] / 4
-
-const formatLeft = (ms: number) => {
-  const seconds = Math.ceil(ms / 1_000)
-
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-}
 
 // トーストを出した期限。同じ期限には 1 回だけ出す
 let warnedFor: number | undefined
@@ -166,42 +160,31 @@ export const register: Register = on => {
       return pieces
     }
 
-    // 1 行目：モデル名、5h、7d
-    const top: Piece[] = []
-    if (info !== null) top.push({ text: formatModel(info.model), bold: true })
+    // 左側：モデル名と ctx のトークン数、%、バー
+    const left: Piece[] = []
+    if (info !== null) left.push({ text: formatModel(info.model), bold: true }, { text: ' │ ', dimColor: true })
+    const tokens = now.tokens ?? null
+    const amount = tokens === null || !now.window ? '' : `${formatTokens(tokens)}/${formatTokens(now.window)} `
+    left.push({ text: 'ctx ', dimColor: true }, { text: `${amount}${now.percent ?? '--'}% ` }, ...bar(now.percent))
+
+    // 右側：5h、7d
+    const right: Piece[] = []
     now.rateLimits.forEach((one, i) => {
-      if (i === 0 && info !== null) top.push({ text: ' │ ', dimColor: true })
-      if (i > 0) top.push({ text: '   ' })
-      top.push(
+      if (i > 0) right.push({ text: '   ' })
+      right.push(
         { text: `${RATE_LABELS[one.kind]!} `, dimColor: true },
         ...bar(one.percentUsed),
         { text: ` ${one.percentUsed}%${formatReset(one.resetsAt, clock)}` },
       )
     })
 
-    // 2 行目：cache、ctx のトークン数、%、バー
-    const bottom: Piece[] = []
-    if (now.cache) {
-      const left = cacheLeft(now.cache, clock)
-      if (left === 0) bottom.push({ text: 'cache cold', dimColor: true })
-      else {
-        const color = isUrgent(now.cache, left) ? 'error' : isLow(now.cache, left) ? 'warning' : 'success'
-        bottom.push({ text: `cache ${formatLeft(left)} left`, color })
-      }
-      bottom.push({ text: ' · ', dimColor: true })
-    }
-    const tokens = now.tokens ?? null
-    const amount = tokens === null || !now.window ? '' : `${formatTokens(tokens)}/${formatTokens(now.window)} `
-    bottom.push({ text: 'ctx ', dimColor: true }, { text: `${amount}${now.percent ?? '--'}% ` }, ...bar(now.percent))
-
     // 幅に収まれば 1 行にまとめ、収まらなければ 2 行に分ける
-    const fitsOneLine = top.length === 0 || width(top) + 3 + width(bottom) <= e.props.bodyColumns
     const lines: Piece[][] =
-      top.length === 0
-        ? [bottom]
-        : fitsOneLine
-          ? [[...top, { text: ' │ ', dimColor: true }, ...bottom]]
-          : [top, bottom]
+      right.length === 0
+        ? [left]
+        : width(left) + 3 + width(right) <= e.props.bodyColumns
+          ? [[...left, { text: ' │ ', dimColor: true }, ...right]]
+          : [left, right]
 
     return (
       <Box flexDirection="column">
